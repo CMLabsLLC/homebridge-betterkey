@@ -26,7 +26,7 @@ npm run build
 
 ## Bug reports and observations
 
-When reporting a missed or spurious **Parked at Home** event, include:
+When reporting a missed or spurious **Parked at Home** or **Departed from Home** event, include:
 
 - Homebridge and plugin versions;
 - the vehicle make, model, and model year;

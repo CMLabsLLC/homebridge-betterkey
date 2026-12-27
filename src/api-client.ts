@@ -1,7 +1,8 @@
 import {
-  PARKED_AT_HOME_EVENT_TYPE,
-  type ParkedAtHomeEvent,
-  type ParkedAtHomeEventsResponse,
+  HOME_EVENT_TYPES,
+  type HomeEvent,
+  type HomeEventsResponse,
+  type HomeEventType,
   type VehiclesResponse,
 } from './types/api';
 
@@ -39,8 +40,14 @@ export class BetterKeyApiClient {
     return this.request('/v1/vehicles', isVehiclesResponse);
   }
 
-  getParkedAtHomeEvents(): Promise<ApiResult<ParkedAtHomeEventsResponse>> {
-    return this.request('/v1/homebridge/events', isParkedAtHomeEventsResponse);
+  async getHomeEvents(): Promise<ApiResult<HomeEventsResponse>> {
+    const result = await this.request(
+      `/v1/homebridge/events?types=${HOME_EVENT_TYPES.join(',')}`,
+      isEventsEnvelope,
+    );
+    return result.ok
+      ? { ok: true, data: { events: result.data.events.filter(isHomeEvent) } }
+      : result;
   }
 
   private async request<T>(
@@ -178,19 +185,30 @@ function isVehiclesResponse(value: unknown): value is VehiclesResponse {
   );
 }
 
-function isParkedAtHomeEventsResponse(value: unknown): value is ParkedAtHomeEventsResponse {
-  if (!isRecord(value) || !Array.isArray(value.events)) {
-    return false;
-  }
-  return value.events.every(isParkedAtHomeEvent);
+/** Unknown event types are allowed here and skipped by the caller, so the API can add types. */
+function isEventsEnvelope(value: unknown): value is { events: { type: string }[] } {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.events) &&
+    value.events.every(
+      (event) =>
+        isRecord(event) &&
+        typeof event.type === 'string' &&
+        (!isHomeEventType(event.type) || isHomeEvent(event)),
+    )
+  );
 }
 
-function isParkedAtHomeEvent(value: unknown): value is ParkedAtHomeEvent {
+function isHomeEventType(value: unknown): value is HomeEventType {
+  return (HOME_EVENT_TYPES as readonly unknown[]).includes(value);
+}
+
+function isHomeEvent(value: unknown): value is HomeEvent {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
     value.id.length > 0 &&
-    value.type === PARKED_AT_HOME_EVENT_TYPE &&
+    isHomeEventType(value.type) &&
     typeof value.vehicleId === 'string' &&
     value.vehicleId.length > 0 &&
     typeof value.occurredAt === 'string' &&

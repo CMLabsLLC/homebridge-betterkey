@@ -16,6 +16,7 @@ export const FAKE_CHARACTERISTICS = {
   Model: Symbol('Model'),
   SerialNumber: Symbol('SerialNumber'),
   Name: Symbol('Name'),
+  ConfiguredName: Symbol('ConfiguredName'),
   MotionDetected: Symbol('MotionDetected'),
 };
 
@@ -23,6 +24,7 @@ export interface FakeService {
   readonly type: symbol;
   readonly subtype?: string;
   readonly characteristics: Map<symbol, unknown>;
+  addOptionalCharacteristic(name: symbol): void;
   setCharacteristic(name: symbol, value: unknown): FakeService;
   updateCharacteristic(name: symbol, value: unknown): FakeService;
 }
@@ -33,6 +35,7 @@ export function createFakeService(type: symbol, subtype?: string): FakeService {
     type,
     subtype,
     characteristics,
+    addOptionalCharacteristic() {},
     setCharacteristic(name: symbol, value: unknown) {
       characteristics.set(name, value);
       return service;

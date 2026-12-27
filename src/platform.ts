@@ -8,10 +8,10 @@ import type {
 } from 'homebridge';
 
 import { type ApiResult, BetterKeyApiClient } from './api-client';
-import { ParkedAtHomeAccessory } from './accessory';
+import { VehicleAccessory } from './accessory';
 import { type BetterKeyPlatformConfig, type ResolvedConfig, resolveConfig } from './config';
 import { PLATFORM_NAME, PLUGIN_NAME, resolveApiBaseUrl } from './settings';
-import type { ParkedAtHomeEvent } from './types/api';
+import { type HomeEvent, PARKED_AT_HOME_EVENT_TYPE } from './types/api';
 
 export class BetterKeyPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
@@ -19,7 +19,7 @@ export class BetterKeyPlatform implements DynamicPlatformPlugin {
   public readonly resolvedConfig: ResolvedConfig;
 
   private readonly cachedAccessories = new Map<string, PlatformAccessory>();
-  private readonly handlers = new Map<string, ParkedAtHomeAccessory>();
+  private readonly handlers = new Map<string, VehicleAccessory>();
   private readonly client: BetterKeyApiClient;
   private pollTimer?: ReturnType<typeof setInterval>;
   private authErrorLogged = false;
@@ -91,13 +91,14 @@ export class BetterKeyPlatform implements DynamicPlatformPlugin {
       if (cached) {
         cached.context.vehicle = vehicle;
         cached.updateDisplayName(vehicle.displayName);
+        // Build the handler first so a sensor added by an upgrade is saved to the cache.
+        this.handlers.set(vehicle.id, new VehicleAccessory(this, cached, vehicle));
         this.api.updatePlatformAccessories([cached]);
-        this.handlers.set(vehicle.id, new ParkedAtHomeAccessory(this, cached, vehicle));
         this.log.info('Restored %s from the Homebridge cache.', vehicle.displayName);
       } else {
         const accessory = new this.api.platformAccessory(vehicle.displayName, uuid);
         accessory.context.vehicle = vehicle;
-        this.handlers.set(vehicle.id, new ParkedAtHomeAccessory(this, accessory, vehicle));
+        this.handlers.set(vehicle.id, new VehicleAccessory(this, accessory, vehicle));
         this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
         this.log.info('Added %s.', vehicle.displayName);
       }
@@ -125,9 +126,9 @@ export class BetterKeyPlatform implements DynamicPlatformPlugin {
   }
 
   private async pollEvents(): Promise<void> {
-    const result = await this.client.getParkedAtHomeEvents();
+    const result = await this.client.getHomeEvents();
     if (!result.ok) {
-      this.logClientError('poll Parked at Home events', result);
+      this.logClientError('poll Home events', result);
       return;
     }
 
@@ -136,21 +137,27 @@ export class BetterKeyPlatform implements DynamicPlatformPlugin {
   }
 
   /** Exposed for tests. Routes a batch of events to their target accessory handlers. */
-  dispatchEvents(events: readonly ParkedAtHomeEvent[], now: Date = new Date()): void {
+  dispatchEvents(events: readonly HomeEvent[], now: Date = new Date()): void {
     for (const event of events) {
       const handler = this.handlers.get(event.vehicleId);
       if (!handler) {
         if (this.resolvedConfig.verboseLogging) {
-          this.log.debug('Ignoring Parked at Home event for unknown vehicle %s.', event.vehicleId);
+          this.log.debug('Ignoring Home event for unknown vehicle %s.', event.vehicleId);
         }
         continue;
       }
       const outcome = handler.handleEvent(event, now);
       if (outcome === 'pulsed') {
-        this.log.info('%s parked at Home.', handler.displayName);
+        this.log.info(
+          event.type === PARKED_AT_HOME_EVENT_TYPE
+            ? '%s parked at Home.'
+            : '%s departed from Home.',
+          handler.displayName,
+        );
       } else if (this.resolvedConfig.verboseLogging) {
         this.log.debug(
-          'Skipped Parked at Home event id=%s for %s (%s).',
+          'Skipped %s event id=%s for %s (%s).',
+          event.type,
           event.id,
           handler.displayName,
           outcome,

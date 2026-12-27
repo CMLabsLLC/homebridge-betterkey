@@ -50,19 +50,19 @@ describe('BetterKeyApiClient.getVehicles', () => {
   });
 });
 
-describe('BetterKeyApiClient.getParkedAtHomeEvents', () => {
+describe('BetterKeyApiClient.getHomeEvents', () => {
   it('loads an empty events response', async () => {
     const fetcher = jest
       .fn<ReturnType<Fetcher>, Parameters<Fetcher>>()
       .mockResolvedValue(jsonResponse('homebridge_events_empty.json'));
     const client = new BetterKeyApiClient('https://api.example', 'bk_secret', fetcher);
 
-    await expect(client.getParkedAtHomeEvents()).resolves.toEqual({
+    await expect(client.getHomeEvents()).resolves.toEqual({
       ok: true,
       data: { events: [] },
     });
     expect(fetcher).toHaveBeenCalledWith(
-      'https://api.example/v1/homebridge/events',
+      'https://api.example/v1/homebridge/events?types=parked_at_home,departed_from_home',
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer bk_secret' }),
       }),
@@ -75,7 +75,7 @@ describe('BetterKeyApiClient.getParkedAtHomeEvents', () => {
       .mockResolvedValue(jsonResponse('homebridge_events_single.json'));
     const client = new BetterKeyApiClient('https://api.example', 'bk_secret', fetcher);
 
-    const result = await client.getParkedAtHomeEvents();
+    const result = await client.getHomeEvents();
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.data.events).toHaveLength(1);
@@ -86,24 +86,34 @@ describe('BetterKeyApiClient.getParkedAtHomeEvents', () => {
     }
   });
 
-  it('rejects an events payload with an unknown type', async () => {
-    const body = JSON.stringify({
-      events: [
-        {
-          id: 'evt-1',
-          type: 'departed_from_home',
-          vehicleId: 'veh-1',
-          occurredAt: '2026-08-13T14:22:03Z',
-          expiresAt: '2026-08-14T14:22:03Z',
-        },
-      ],
+  it('accepts departures and skips unknown event types', async () => {
+    const event = (id: string, type: string) => ({
+      id,
+      type,
+      vehicleId: 'veh-1',
+      occurredAt: '2026-08-13T14:22:03Z',
+      expiresAt: '2026-08-14T14:22:03Z',
     });
-    const fetcher = jest
-      .fn<ReturnType<Fetcher>, Parameters<Fetcher>>()
-      .mockResolvedValue(new Response(body));
-    const client = new BetterKeyApiClient('https://api.example', 'bk_secret', fetcher);
+    const arrival = event('evt-1', 'parked_at_home');
+    const departure = event('evt-2', 'departed_from_home');
+    const body = JSON.stringify({ events: [arrival, event('evt-3', 'future_type'), departure] });
+    const client = new BetterKeyApiClient('https://api.example', 'bk_secret', async () => {
+      return new Response(body);
+    });
 
-    await expect(client.getParkedAtHomeEvents()).resolves.toMatchObject({
+    await expect(client.getHomeEvents()).resolves.toEqual({
+      ok: true,
+      data: { events: [arrival, departure] },
+    });
+  });
+
+  it('rejects a malformed event of a known type', async () => {
+    const body = JSON.stringify({ events: [{ id: 'evt-1', type: 'departed_from_home' }] });
+    const client = new BetterKeyApiClient('https://api.example', 'bk_secret', async () => {
+      return new Response(body);
+    });
+
+    await expect(client.getHomeEvents()).resolves.toMatchObject({
       ok: false,
       kind: 'invalid_response',
     });
@@ -115,7 +125,7 @@ describe('BetterKeyApiClient.getParkedAtHomeEvents', () => {
       .mockResolvedValue(new Response('not json'));
     const client = new BetterKeyApiClient('https://api.example', 'bk_secret', fetcher);
 
-    await expect(client.getParkedAtHomeEvents()).resolves.toMatchObject({
+    await expect(client.getHomeEvents()).resolves.toMatchObject({
       ok: false,
       kind: 'invalid_response',
     });
@@ -130,7 +140,7 @@ describe('BetterKeyApiClient error handling', () => {
     const sleep = jest.fn().mockResolvedValue(undefined);
     const client = new BetterKeyApiClient('https://api.example', 'bk_bad', fetcher, sleep);
 
-    await expect(client.getParkedAtHomeEvents()).resolves.toEqual({
+    await expect(client.getHomeEvents()).resolves.toEqual({
       ok: false,
       kind: 'unauthorized',
       status: 401,
@@ -148,7 +158,7 @@ describe('BetterKeyApiClient error handling', () => {
     const sleep = jest.fn().mockResolvedValue(undefined);
     const client = new BetterKeyApiClient('https://api.example', 'bk_secret', fetcher, sleep);
 
-    await expect(client.getParkedAtHomeEvents()).resolves.toMatchObject({ ok: true });
+    await expect(client.getHomeEvents()).resolves.toMatchObject({ ok: true });
     expect(sleep).toHaveBeenCalledWith(2_000);
   });
 
@@ -161,7 +171,7 @@ describe('BetterKeyApiClient error handling', () => {
     const sleep = jest.fn().mockResolvedValue(undefined);
     const client = new BetterKeyApiClient('https://api.example', 'bk_secret', fetcher, sleep);
 
-    await expect(client.getParkedAtHomeEvents()).resolves.toMatchObject({ ok: true });
+    await expect(client.getHomeEvents()).resolves.toMatchObject({ ok: true });
     expect(sleep.mock.calls).toEqual([[500], [1_000]]);
   });
 });

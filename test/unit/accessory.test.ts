@@ -1,8 +1,12 @@
 import type { PlatformAccessory } from 'homebridge';
 
-import { ParkedAtHomeAccessory, PULSE_DURATION_MILLISECONDS } from '../../src/accessory';
+import {
+  MAXIMUM_DEPARTURE_AGE_MILLISECONDS,
+  PULSE_DURATION_MILLISECONDS,
+  VehicleAccessory,
+} from '../../src/accessory';
 import type { BetterKeyPlatform } from '../../src/platform';
-import type { ParkedAtHomeEvent, Vehicle } from '../../src/types/api';
+import type { HomeEvent, Vehicle } from '../../src/types/api';
 import {
   FAKE_CHARACTERISTICS,
   FAKE_SERVICES,
@@ -21,7 +25,7 @@ const VEHICLE: Vehicle = {
   color: 'SolidBlack',
 };
 
-function makeEvent(overrides: Partial<ParkedAtHomeEvent> = {}): ParkedAtHomeEvent {
+function makeEvent(overrides: Partial<HomeEvent> = {}): HomeEvent {
   return {
     id: 'evt-1',
     type: 'parked_at_home',
@@ -35,12 +39,13 @@ function makeEvent(overrides: Partial<ParkedAtHomeEvent> = {}): ParkedAtHomeEven
 function make(): {
   platform: FakePlatform;
   accessory: FakeAccessory;
-  handler: ParkedAtHomeAccessory;
+  handler: VehicleAccessory;
   motion: () => unknown;
+  departureMotion: () => unknown;
 } {
   const platform = createFakePlatform();
   const accessory = createFakeAccessory(VEHICLE.displayName);
-  const handler = new ParkedAtHomeAccessory(
+  const handler = new VehicleAccessory(
     platform as unknown as BetterKeyPlatform,
     accessory as unknown as PlatformAccessory,
     VEHICLE,
@@ -52,10 +57,14 @@ function make(): {
     );
     return service?.characteristics.get(FAKE_CHARACTERISTICS.MotionDetected);
   };
-  return { platform, accessory, handler, motion };
+  const departureMotion = () =>
+    accessory
+      .getServiceById(FAKE_SERVICES.MotionSensor, 'betterkey-departed-from-home')
+      ?.characteristics.get(FAKE_CHARACTERISTICS.MotionDetected);
+  return { platform, accessory, handler, motion, departureMotion };
 }
 
-describe('ParkedAtHomeAccessory', () => {
+describe('VehicleAccessory', () => {
   beforeEach(() => {
     jest.useFakeTimers({ doNotFake: ['performance'] });
     jest.setSystemTime(new Date('2026-08-13T14:22:03Z'));
@@ -99,7 +108,7 @@ describe('ParkedAtHomeAccessory', () => {
   it('persists processed event ids to accessory.context to survive restarts', () => {
     const platform = createFakePlatform();
     const accessory = createFakeAccessory(VEHICLE.displayName);
-    const first = new ParkedAtHomeAccessory(
+    const first = new VehicleAccessory(
       platform as unknown as BetterKeyPlatform,
       accessory as unknown as PlatformAccessory,
       VEHICLE,
@@ -111,7 +120,7 @@ describe('ParkedAtHomeAccessory', () => {
     ]);
 
     // Simulate a Homebridge restart: same accessory (context survives), fresh handler.
-    const second = new ParkedAtHomeAccessory(
+    const second = new VehicleAccessory(
       platform as unknown as BetterKeyPlatform,
       accessory as unknown as PlatformAccessory,
       VEHICLE,
@@ -173,5 +182,100 @@ describe('ParkedAtHomeAccessory', () => {
     expect(motion()).toBe(true);
     jest.advanceTimersByTime(1);
     expect(motion()).toBe(false);
+  });
+
+  describe('departures', () => {
+    const departure = (overrides: Partial<HomeEvent> = {}) =>
+      makeEvent({
+        id: 'dfh-1',
+        type: 'departed_from_home',
+        occurredAt: '2026-08-13T14:21:00Z',
+        ...overrides,
+      });
+
+    it('pulses only the sensor for its own event type', () => {
+      const { handler, motion, departureMotion } = make();
+
+      expect(handler.handleEvent(departure())).toBe('pulsed');
+      expect([motion(), departureMotion()]).toEqual([false, true]);
+      jest.advanceTimersByTime(PULSE_DURATION_MILLISECONDS);
+
+      expect(handler.handleEvent(makeEvent())).toBe('pulsed');
+      expect([motion(), departureMotion()]).toEqual([true, false]);
+    });
+
+    it('resets each sensor on its own timer', () => {
+      const { handler, motion, departureMotion } = make();
+
+      handler.handleEvent(makeEvent());
+      jest.advanceTimersByTime(10_000);
+      handler.handleEvent(departure());
+
+      jest.advanceTimersByTime(PULSE_DURATION_MILLISECONDS - 10_000);
+      expect([motion(), departureMotion()]).toEqual([false, true]);
+      jest.advanceTimersByTime(10_000);
+      expect([motion(), departureMotion()]).toEqual([false, false]);
+    });
+
+    it('clears both timers on shutdown', () => {
+      const { handler } = make();
+      handler.handleEvent(makeEvent());
+      handler.handleEvent(departure());
+      expect(jest.getTimerCount()).toBe(2);
+      handler.shutdown();
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('ignores a stale departure but still delivers an arrival of the same age', () => {
+      const { handler, departureMotion } = make();
+      const at = (age: number) => new Date(Date.now() - age).toISOString();
+      const tooOld = at(MAXIMUM_DEPARTURE_AGE_MILLISECONDS + 1);
+
+      expect(handler.handleEvent(departure({ occurredAt: tooOld }))).toBe('stale');
+      expect(departureMotion()).toBe(false);
+      expect(handler.handleEvent(makeEvent({ occurredAt: tooOld }))).toBe('pulsed');
+      expect(
+        handler.handleEvent(departure({ occurredAt: at(MAXIMUM_DEPARTURE_AGE_MILLISECONDS) })),
+      ).toBe('pulsed');
+    });
+
+    it('rejects a departure with an unparseable occurredAt', () => {
+      const { handler } = make();
+      expect(handler.handleEvent(departure({ occurredAt: 'nope' }))).toBe('invalid_timestamp');
+    });
+
+    it('does not replay a departure after a restart', () => {
+      const { platform, accessory, handler } = make();
+      handler.handleEvent(departure());
+      const restarted = new VehicleAccessory(
+        platform as unknown as BetterKeyPlatform,
+        accessory as unknown as PlatformAccessory,
+        VEHICLE,
+      );
+      expect(restarted.handleEvent(departure())).toBe('seen');
+    });
+
+    it('adds the departure sensor to a cached 0.2.0 accessory without replacing the arrival one', () => {
+      const accessory = createFakeAccessory(VEHICLE.displayName);
+      const arrival = accessory.addService(
+        FAKE_SERVICES.MotionSensor,
+        'Forester Parked at Home',
+        'betterkey-parked-at-home',
+      );
+      new VehicleAccessory(
+        createFakePlatform() as unknown as BetterKeyPlatform,
+        accessory as unknown as PlatformAccessory,
+        VEHICLE,
+      );
+
+      const sensors = accessory.services.filter((s) => s.type === FAKE_SERVICES.MotionSensor);
+      expect(sensors).toHaveLength(2);
+      expect(sensors[0]).toBe(arrival);
+      expect(arrival.characteristics.has(FAKE_CHARACTERISTICS.ConfiguredName)).toBe(false);
+      expect(sensors[1].subtype).toBe('betterkey-departed-from-home');
+      expect(sensors[1].characteristics.get(FAKE_CHARACTERISTICS.ConfiguredName)).toBe(
+        'Forester Departed from Home',
+      );
+    });
   });
 });
