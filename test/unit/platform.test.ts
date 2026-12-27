@@ -6,7 +6,7 @@ import type { API } from 'homebridge';
 import { PULSE_DURATION_MILLISECONDS } from '../../src/accessory';
 import { BetterKeyPlatform } from '../../src/platform';
 import type { BetterKeyPlatformConfig } from '../../src/config';
-import type { ParkedAtHomeEvent } from '../../src/types/api';
+import type { HomeEvent } from '../../src/types/api';
 import {
   FAKE_CHARACTERISTICS,
   FAKE_SERVICES,
@@ -86,6 +86,9 @@ function createFakeApi(): FakeApi {
   };
 }
 
+const EVENTS_URL =
+  'https://betterkey.xyz/v1/homebridge/events?types=parked_at_home,departed_from_home';
+
 const CONFIG: BetterKeyPlatformConfig = {
   name: 'BetterKey',
   platform: 'BetterKey',
@@ -112,7 +115,7 @@ describe('BetterKeyPlatform.dispatchEvents', () => {
     const handlerB = {
       vehicleId: 'veh-b',
       displayName: 'B',
-      handleEvent: jest.fn().mockReturnValue('seen'),
+      handleEvent: jest.fn().mockReturnValue('pulsed'),
       shutdown: jest.fn(),
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -121,9 +124,9 @@ describe('BetterKeyPlatform.dispatchEvents', () => {
     (platform as any).handlers.set('veh-b', handlerB);
 
     const now = new Date('2026-08-13T14:22:03Z');
-    const events: ParkedAtHomeEvent[] = [
+    const events: HomeEvent[] = [
       { id: 'e1', type: 'parked_at_home', vehicleId: 'veh-a', occurredAt: '', expiresAt: '' },
-      { id: 'e2', type: 'parked_at_home', vehicleId: 'veh-b', occurredAt: '', expiresAt: '' },
+      { id: 'e2', type: 'departed_from_home', vehicleId: 'veh-b', occurredAt: '', expiresAt: '' },
       { id: 'e3', type: 'parked_at_home', vehicleId: 'veh-unknown', occurredAt: '', expiresAt: '' },
     ];
 
@@ -132,7 +135,7 @@ describe('BetterKeyPlatform.dispatchEvents', () => {
     expect(handlerA.handleEvent).toHaveBeenCalledWith(events[0], now);
     expect(handlerB.handleEvent).toHaveBeenCalledWith(events[1], now);
     expect(log.info).toHaveBeenCalledWith('%s parked at Home.', 'A');
-    expect(log.info).not.toHaveBeenCalledWith('%s parked at Home.', 'B');
+    expect(log.info).toHaveBeenCalledWith('%s departed from Home.', 'B');
   });
 });
 
@@ -173,12 +176,12 @@ describe('BetterKeyPlatform polling', () => {
     // Two vehicles registered from the fixture.
     expect(registered).toHaveLength(2);
     expect(fetchMock.mock.calls[0][0]).toBe('https://betterkey.xyz/v1/vehicles');
-    expect(fetchMock.mock.calls[1][0]).toBe('https://betterkey.xyz/v1/homebridge/events');
+    expect(fetchMock.mock.calls[1][0]).toBe(EVENTS_URL);
 
     // Advance to the second poll interval and let it run.
     await jest.advanceTimersByTimeAsync(CONFIG.pollIntervalSeconds! * 1_000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(fetchMock.mock.calls[2][0]).toBe('https://betterkey.xyz/v1/homebridge/events');
+    expect(fetchMock.mock.calls[2][0]).toBe(EVENTS_URL);
 
     const foresterAccessory = registered.find(
       (accessory) => accessory.UUID === 'uuid:betterkey:veh-forester-2023',

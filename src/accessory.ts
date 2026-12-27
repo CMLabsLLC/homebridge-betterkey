@@ -1,12 +1,32 @@
 import type { PlatformAccessory, Service } from 'homebridge';
 
 import type { BetterKeyPlatform } from './platform';
-import type { ParkedAtHomeEvent, Vehicle } from './types/api';
+import {
+  DEPARTED_FROM_HOME_EVENT_TYPE,
+  type HomeEvent,
+  type HomeEventType,
+  PARKED_AT_HOME_EVENT_TYPE,
+  type Vehicle,
+} from './types/api';
 
-const MOTION_SERVICE_SUBTYPE = 'betterkey-parked-at-home';
+/** Service subtypes are part of HomeKit identity. Changing one breaks existing automations. */
+const SENSORS: Record<HomeEventType, { subtype: string; label: string }> = {
+  [PARKED_AT_HOME_EVENT_TYPE]: { subtype: 'betterkey-parked-at-home', label: 'Parked at Home' },
+  [DEPARTED_FROM_HOME_EVENT_TYPE]: {
+    subtype: 'betterkey-departed-from-home',
+    label: 'Departed from Home',
+  },
+};
 
 /** How long the motion sensor stays active per event. Chosen for HomeKit automation triggers. */
 export const PULSE_DURATION_MILLISECONDS = 30_000;
+
+/**
+ * Departures older than this never pulse. After an outage or upgrade, an hours-old departure
+ * could otherwise run "leaving home" automations while someone is home. Covers the longest poll
+ * interval (10 minutes) plus time for the iPhone to confirm and publish the departure.
+ */
+export const MAXIMUM_DEPARTURE_AGE_MILLISECONDS = 15 * 60_000;
 
 interface StoredProcessedEvent {
   id: string;
@@ -14,12 +34,42 @@ interface StoredProcessedEvent {
 }
 
 /** Result of dispatching one event, exposed for tests and verbose logging. */
-export type EventOutcome = 'pulsed' | 'seen' | 'expired' | 'invalid_timestamp';
+export type EventOutcome = 'pulsed' | 'seen' | 'expired' | 'stale' | 'invalid_timestamp';
 
-export class ParkedAtHomeAccessory {
-  private readonly motionService: Service;
-  private readonly processed = new Map<string, number>();
+/** One motion sensor that turns on briefly per event, with its own reset timer. */
+class PulseSensor {
   private clearTimer?: ReturnType<typeof setTimeout>;
+
+  constructor(
+    private readonly platform: BetterKeyPlatform,
+    private readonly service: Service,
+  ) {
+    service.updateCharacteristic(platform.Characteristic.MotionDetected, false);
+  }
+
+  pulse(): void {
+    this.service.updateCharacteristic(this.platform.Characteristic.MotionDetected, true);
+    this.shutdown();
+    this.clearTimer = setTimeout(() => {
+      this.service.updateCharacteristic(this.platform.Characteristic.MotionDetected, false);
+      this.clearTimer = undefined;
+    }, PULSE_DURATION_MILLISECONDS);
+    if (typeof this.clearTimer === 'object' && this.clearTimer && 'unref' in this.clearTimer) {
+      (this.clearTimer as { unref: () => void }).unref();
+    }
+  }
+
+  shutdown(): void {
+    if (this.clearTimer) {
+      clearTimeout(this.clearTimer);
+      this.clearTimer = undefined;
+    }
+  }
+}
+
+export class VehicleAccessory {
+  private readonly sensors: Record<HomeEventType, PulseSensor>;
+  private readonly processed = new Map<string, number>();
 
   constructor(
     private readonly platform: BetterKeyPlatform,
@@ -33,13 +83,10 @@ export class ParkedAtHomeAccessory {
       .setCharacteristic(this.platform.Characteristic.Model, model)
       .setCharacteristic(this.platform.Characteristic.SerialNumber, vehicle.id);
 
-    const serviceName = `${vehicle.displayName} Parked at Home`;
-    this.motionService =
-      accessory.getServiceById(this.platform.Service.MotionSensor, MOTION_SERVICE_SUBTYPE) ??
-      accessory.addService(this.platform.Service.MotionSensor, serviceName, MOTION_SERVICE_SUBTYPE);
-    this.motionService
-      .setCharacteristic(this.platform.Characteristic.Name, serviceName)
-      .updateCharacteristic(this.platform.Characteristic.MotionDetected, false);
+    this.sensors = {
+      [PARKED_AT_HOME_EVENT_TYPE]: this.createSensor(PARKED_AT_HOME_EVENT_TYPE),
+      [DEPARTED_FROM_HOME_EVENT_TYPE]: this.createSensor(DEPARTED_FROM_HOME_EVENT_TYPE),
+    };
 
     const stored = accessory.context.processedEvents;
     if (Array.isArray(stored)) {
@@ -66,11 +113,11 @@ export class ParkedAtHomeAccessory {
   }
 
   /**
-   * Dispatch one event from the poll response. New events pulse the sensor active for
+   * Dispatch one event from the poll response. New events pulse the matching sensor active for
    * {@link PULSE_DURATION_MILLISECONDS}; already-processed events are ignored so a restart or
    * a duplicate poll response cannot replay the same automation.
    */
-  handleEvent(event: ParkedAtHomeEvent, now: Date = new Date()): EventOutcome {
+  handleEvent(event: HomeEvent, now: Date = new Date()): EventOutcome {
     this.pruneExpired(now);
 
     if (this.processed.has(event.id)) {
@@ -84,33 +131,45 @@ export class ParkedAtHomeAccessory {
     if (expiresAtMs <= now.getTime()) {
       return 'expired';
     }
+    if (event.type === DEPARTED_FROM_HOME_EVENT_TYPE) {
+      const occurredAtMs = Date.parse(event.occurredAt);
+      if (!Number.isFinite(occurredAtMs)) {
+        return 'invalid_timestamp';
+      }
+      if (now.getTime() - occurredAtMs > MAXIMUM_DEPARTURE_AGE_MILLISECONDS) {
+        return 'stale';
+      }
+    }
 
     this.processed.set(event.id, expiresAtMs);
     this.persist();
-    this.pulse();
+    this.sensors[event.type].pulse();
     return 'pulsed';
   }
 
-  /** Cancel any pending motion-reset timer. Called on Homebridge shutdown. */
+  /** Cancel any pending motion-reset timers. Called on Homebridge shutdown. */
   shutdown(): void {
-    if (this.clearTimer) {
-      clearTimeout(this.clearTimer);
-      this.clearTimer = undefined;
+    for (const sensor of Object.values(this.sensors)) {
+      sensor.shutdown();
     }
   }
 
-  private pulse(): void {
-    this.motionService.updateCharacteristic(this.platform.Characteristic.MotionDetected, true);
-    if (this.clearTimer) {
-      clearTimeout(this.clearTimer);
+  private createSensor(type: HomeEventType): PulseSensor {
+    const { MotionSensor } = this.platform.Service;
+    const { ConfiguredName, Name } = this.platform.Characteristic;
+    const { subtype, label } = SENSORS[type];
+    const serviceName = `${this.vehicle.displayName} ${label}`;
+
+    let service = this.accessory.getServiceById(MotionSensor, subtype);
+    if (!service) {
+      service = this.accessory.addService(MotionSensor, serviceName, subtype);
+      // Apple Home uses ConfiguredName to tell apart services on one accessory. Set it only on
+      // creation so a name the user later picks in Apple Home is kept.
+      service.addOptionalCharacteristic(ConfiguredName);
+      service.setCharacteristic(ConfiguredName, serviceName);
     }
-    this.clearTimer = setTimeout(() => {
-      this.motionService.updateCharacteristic(this.platform.Characteristic.MotionDetected, false);
-      this.clearTimer = undefined;
-    }, PULSE_DURATION_MILLISECONDS);
-    if (typeof this.clearTimer === 'object' && this.clearTimer && 'unref' in this.clearTimer) {
-      (this.clearTimer as { unref: () => void }).unref();
-    }
+    service.setCharacteristic(Name, serviceName);
+    return new PulseSensor(this.platform, service);
   }
 
   private pruneExpired(now: Date): void {

@@ -12,16 +12,18 @@ export interface VehiclesResponse {
 }
 
 export const PARKED_AT_HOME_EVENT_TYPE = 'parked_at_home' as const;
-export type ParkedAtHomeEventType = typeof PARKED_AT_HOME_EVENT_TYPE;
+export const DEPARTED_FROM_HOME_EVENT_TYPE = 'departed_from_home' as const;
+export const HOME_EVENT_TYPES = [PARKED_AT_HOME_EVENT_TYPE, DEPARTED_FROM_HOME_EVENT_TYPE] as const;
+export type HomeEventType = (typeof HOME_EVENT_TYPES)[number];
 
-export interface ParkedAtHomeEvent {
+export interface HomeEvent {
   id: string;
-  type: ParkedAtHomeEventType;
+  type: HomeEventType;
   vehicleId: string;
   occurredAt: string;
   expiresAt: string;
 }
 
-export interface ParkedAtHomeEventsResponse {
-  events: ParkedAtHomeEvent[];
+export interface HomeEventsResponse {
+  events: HomeEvent[];
 }
