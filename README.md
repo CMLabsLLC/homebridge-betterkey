@@ -165,6 +165,11 @@ platform reconciles added and removed vehicles during startup.
 For diagnostic timestamps, temporarily enable `verboseLogging`. Remove API keys and
 other account details before attaching logs to a public issue.
 
+## Architecture
+
+See the [architecture overview](docs/architecture.md) for the system boundaries,
+event lifecycle, authentication model, data handling, and known limitations.
+
 ## Development
 
 ```bash
