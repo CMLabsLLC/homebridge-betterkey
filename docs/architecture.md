@@ -72,11 +72,11 @@ Bluetooth beacon to distinguish the car leaving from the phone leaving.
 
 ## Components
 
-| Where | What it holds |
-| --- | --- |
-| iPhone | The user's Firebase auth session; the Home coordinate and radius, kept in the iOS Keychain; confirmed park coordinates |
-| Backend | Event records (id, type, vehicleId, occurredAt, expiresAt); digests of issued API keys |
-| Homebridge or HOOBS | A single `bk_...` API key; processed event ids per accessory |
+| Where               | What it holds                                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| iPhone              | The user's Firebase auth session; the Home coordinate and radius, kept in the iOS Keychain; confirmed park coordinates |
+| Backend             | Event records (id, type, vehicleId, occurredAt, expiresAt); digests of issued API keys                                 |
+| Homebridge or HOOBS | A single `bk_...` API key; processed event ids per accessory                                                           |
 
 The Home coordinate, the confirmed park coordinate, and the geofence radius never leave the iPhone. The backend
 learns only that a particular vehicle was at Home at a particular time. The plugin sees the same handful of fields
